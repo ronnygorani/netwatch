@@ -9,53 +9,31 @@ import hashlib
 import logging
 from datetime import UTC, datetime
 
-from napalm import get_network_driver
-
-from app import drift
-from app.config import settings
+from app import audit, drift
 from app.database import SessionLocal
-from app.models.audit import AuditEvent
+from app.device_push import NAPALM_DRIVERS, apply_config, connect, preview_config
+from app.job_recovery import abandon
+from app.models.change import Change
 from app.models.config_backup import ConfigBackup
 from app.models.device import Device
 from app.models.job import Job
 
 logger = logging.getLogger(__name__)
 
-# device_type -> NAPALM driver. Mirrors the poller's map.
-NAPALM_DRIVERS = {
-    "arista_eos": "eos",
-    "cisco_ios": "ios",
-    "cisco_xe": "ios",
-    "cisco_nxos": "nxos",
-    "juniper_junos": "junos",
-}
-
-
-def _connect(device: Device):
-    driver_name = NAPALM_DRIVERS[device.device_type]
-    driver = get_network_driver(driver_name)
-    optional_args = {"port": device.port} if driver_name != "eos" else {}
-    conn = driver(
-        hostname=device.ip_address,
-        username=settings.netmiko_username,
-        password=settings.netmiko_password,
-        timeout=30,
-        optional_args=optional_args,
-    )
-    conn.open()
-    return conn
-
 
 def _get_running_config(device: Device) -> str:
-    conn = _connect(device)
+    conn = connect(device)
     try:
         return conn.get_config(retrieve="running")["running"]
     finally:
         conn.close()
 
 
-def _backup_one(db, device: Device) -> str:
-    """Fetch a device's config; store it if it changed, and record the drift."""
+def _backup_one(db, device: Device, before_change: int | None = None) -> str:
+    """Fetch a device's config; store it if it changed, and record the drift.
+
+    before_change: drift found just before a change runs is not that change's doing.
+    """
     content = _get_running_config(device)
     content_hash = hashlib.sha256(content.encode()).hexdigest()
 
@@ -74,7 +52,9 @@ def _backup_one(db, device: Device) -> str:
         return "backed_up"  # first snapshot is a baseline, not drift
 
     db.flush()
-    event = drift.record(db, device, previous=latest, current=backup)
+    event = drift.record(
+        db, device, previous=latest, current=backup, ignore_change_id=before_change
+    )
     return "drifted" if event.classification == "unauthorized" else "backed_up"
 
 
@@ -102,113 +82,116 @@ def execute_config_backup(db, job: Job) -> dict:
     return result
 
 
-def _apply_to_device(device: Device, snippet: str) -> dict:
-    """Push config to one device with validation and automatic rollback.
-
-    The device computes the diff itself (compare_config), so what the approver
-    reviewed is what the device says it will do, not our guess.
-    """
-    conn = _connect(device)
-    try:
-        conn.load_merge_candidate(config=snippet)
-        diff = conn.compare_config()
-        if not diff.strip():
-            conn.discard_config()
-            return {"status": "no_change", "diff": ""}
-        conn.commit_config()
-    except Exception:
-        try:
-            conn.discard_config()
-        except Exception:
-            logger.warning("Could not discard candidate config on %s", device.hostname)
-        raise
-    finally:
-        conn.close()
-
-    # Post-change validation on a fresh session: if the device stopped answering
-    # after its own commit, the change broke it and must come back out.
-    try:
-        verify = _connect(device)
-        try:
-            verify.get_facts()
-        finally:
-            verify.close()
-    except Exception as exc:
-        rolled_back = False
-        try:
-            recover = _connect(device)
-            try:
-                recover.rollback()
-                rolled_back = True
-            finally:
-                recover.close()
-        except Exception:
-            logger.exception("Rollback failed for %s", device.hostname)
-        return {
-            "status": "rolled_back" if rolled_back else "failed_validation",
-            "diff": diff,
-            "error": str(exc),
-        }
-
-    return {"status": "applied", "diff": diff}
+def _snippet_for(change: Change, device_id: int) -> str:
+    # A template change must never fall back to its unrendered body.
+    if change.rendered is not None:
+        return change.rendered[str(device_id)]
+    return change.config_snippet
 
 
-def execute_change_job(db, job: Job) -> dict:
-    from app.models.change import Change
-
+def preview_change_job(db, job: Job) -> dict:
     change = db.get(Change, job.params["change_id"])
     if change is None:
         raise ValueError(f"Change {job.params['change_id']} not found")
+    device_ids = list(dict.fromkeys(change.device_ids))
+    devices = {d.id: d for d in db.query(Device).filter(Device.id.in_(device_ids))}
 
-    devices = db.query(Device).filter(Device.id.in_(change.device_ids)).all()
+    preview: dict[str, dict] = {}
+    failed: list[str] = []
+    for device_id in device_ids:
+        device = devices.get(device_id)
+        name = device.hostname if device else f"device {device_id}"
+        entry = {"hostname": name, "diff": None, "error": None}
+        try:
+            if device is None:
+                raise ValueError("Device no longer exists")
+            entry["diff"] = preview_config(device, _snippet_for(change, device_id))
+        except Exception as exc:
+            logger.warning("Preview of change %s failed on %s: %s", change.id, name, exc)
+            entry["error"] = str(exc)
+            failed.append(name)
+        preview[str(device_id)] = entry
+
+    db.refresh(change, with_for_update=True)
+    if change.status == "proposed":
+        change.preview = preview
+        change.preview_status = "failed" if failed else "ready"
+        change.preview_error = f"Preview failed on: {', '.join(failed)}" if failed else None
+    db.commit()
+    return {"change_id": change.id, "devices": len(device_ids), "failed": len(failed)}
+
+
+def _snapshot(db, device: Device, before_change: int | None = None) -> None:
+    try:
+        _backup_one(db, device, before_change=before_change)
+    except Exception as exc:
+        logger.warning("Snapshot around a change failed for %s: %s", device.hostname, exc)
+
+
+def _change_outcome(statuses: list[str]) -> str:
+    bad = set(statuses) - {"applied", "no_change", "skipped"}
+    if not bad:
+        return "succeeded"
+    if "applied" in statuses or "unverified" in bad:
+        return "needs_attention"
+    return "rolled_back" if "rolled_back" in bad else "failed"
+
+
+def execute_change_job(db, job: Job) -> dict:
+    """Run a change one device at a time, in the order given, stopping at the first problem."""
+    change = db.get(Change, job.params["change_id"])
+    if change is None:
+        raise ValueError(f"Change {job.params['change_id']} not found")
+    if change.status != "executing":
+        raise ValueError(f"Change {change.id} is '{change.status}', not executing")
+
+    device_ids = list(dict.fromkeys(change.device_ids))
+    devices = {d.id: d for d in db.query(Device).filter(Device.id.in_(device_ids))}
+    missing = [i for i in device_ids if i not in devices]
+
+    statuses: list[str] = []
     diffs: dict[str, str] = {}
     outcomes: dict[str, str] = {}
+    problem: dict = {"error": f"Devices no longer exist: {missing}"} if missing else {}
 
-    for device in devices:
-        # Pre-change snapshot so the previous state is always recoverable.
-        try:
-            _backup_one(db, device)
-        except Exception as exc:
-            logger.warning("Pre-change backup failed for %s: %s", device.hostname, exc)
+    for device_id in device_ids:
+        device = devices.get(device_id)
+        if device is None or problem:
+            statuses.append("skipped")
+            if device is not None:
+                outcomes[device.hostname] = "skipped"
+            continue
 
-        # Template-based changes carry per-device output rendered at proposal
-        # time; direct changes push the same snippet everywhere.
-        snippet = (change.rendered or {}).get(str(device.id), change.config_snippet)
+        _snapshot(db, device, before_change=change.id)
         try:
-            result = _apply_to_device(device, snippet)
-            outcomes[device.hostname] = result["status"]
-            diffs[device.hostname] = result.get("diff", "")
+            result = apply_config(
+                device, _snippet_for(change, device_id), change.preview[str(device_id)]["diff"]
+            )
         except Exception as exc:
-            outcomes[device.hostname] = "failed"
-            diffs[device.hostname] = ""
             logger.exception("Change %s failed on %s", change.id, device.hostname)
-            change.result = {"error_device": device.hostname, "error": str(exc)}
+            result = {"status": "failed", "error": str(exc)}
 
-        # Post-change snapshot records what the device looks like now.
-        try:
-            _backup_one(db, device)
-        except Exception as exc:
-            logger.warning("Post-change backup failed for %s: %s", device.hostname, exc)
+        statuses.append(result["status"])
+        outcomes[device.hostname] = result["status"]
+        diffs[device.hostname] = result.get("diff", "")
+        if result["status"] not in ("applied", "no_change"):
+            problem = {"error_device": device.hostname, "error": result.get("error", "")}
+        # Saved per device so a killed worker still leaves a record of what it did.
+        change.diff = dict(diffs)
+        change.result = {**problem, "devices": dict(outcomes)}
+        db.commit()
+        _snapshot(db, device)
 
-    change.diff = diffs
     change.executed_at = datetime.now(UTC)
-    statuses = set(outcomes.values())
-    if statuses <= {"applied", "no_change"}:
-        change.status = "succeeded"
-    elif "rolled_back" in statuses:
-        change.status = "rolled_back"
-    else:
-        change.status = "failed"
-    change.result = {**(change.result or {}), "devices": outcomes}
-
-    db.add(
-        AuditEvent(
-            actor=job.requested_by,
-            actor_type="service",
-            action=f"change.{change.status}",
-            resource=f"changes/{change.id}",
-            detail={"devices": outcomes},
-        )
+    change.status = "failed" if missing else _change_outcome(statuses)
+    change.result = {**problem, "devices": outcomes}
+    audit.record(
+        db,
+        actor=job.requested_by,
+        actor_type="service",
+        action=f"change.{change.status}",
+        resource=f"changes/{change.id}",
+        detail={"devices": outcomes},
     )
     db.commit()
     return {"change_id": change.id, "status": change.status, "devices": outcomes}
@@ -216,6 +199,7 @@ def execute_change_job(db, job: Job) -> dict:
 
 EXECUTORS = {
     "config_backup": execute_config_backup,
+    "preview_change": preview_change_job,
     "execute_change": execute_change_job,
 }
 
@@ -224,7 +208,8 @@ def run_job(job_id: int) -> None:
     """Dispatcher: owns state transitions; delegates the work to an executor."""
     db = SessionLocal()
     try:
-        job = db.get(Job, job_id)
+        # Locked so recovery cannot release the job as we pick it up.
+        job = db.get(Job, job_id, with_for_update=True)
         if job is None or job.status != "queued":
             return
         job.status = "running"
@@ -236,8 +221,7 @@ def run_job(job_id: int) -> None:
             job.status = "succeeded"
         except Exception as exc:
             db.rollback()
-            job.status = "failed"
-            job.error = str(exc)
+            abandon(db, job, str(exc))
             logger.exception("Job %s (%s) failed", job_id, job.type)
         job.finished_at = datetime.now(UTC)
         db.commit()

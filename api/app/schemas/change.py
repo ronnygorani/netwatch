@@ -37,6 +37,9 @@ class ChangeResponse(BaseModel):
     author_id: int
     approver_id: int | None
     rejection_reason: str | None
+    preview_status: str | None
+    preview: dict | None
+    preview_error: str | None
     diff: dict | None
     result: dict | None
     created_at: datetime

@@ -10,7 +10,9 @@ class Change(Base):
     """A proposed configuration change moving through the approval workflow.
 
     States: proposed -> approved -> executing -> succeeded | failed | rolled_back
-                     -> rejected
+                     -> rejected                           | needs_attention
+    failed means no device was changed; needs_attention means some were, or that
+    the outcome could not be verified.
     Terminal states are final; a rejected or executed change is never reopened.
     """
 
@@ -39,7 +41,14 @@ class Change(Base):
     )
     rejection_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
 
-    # Per-device diffs the devices themselves computed, and the outcome.
+    # What each device said the change would do, computed before approval:
+    # {device_id: {hostname, diff, error}}. Execution refuses any other diff.
+    preview: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # pending | ready | failed; null on changes older than previews.
+    preview_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    preview_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    # Per-device diffs actually executed, and the outcome.
     diff: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     result: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 

@@ -1,4 +1,4 @@
-from pydantic import model_validator
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -48,6 +48,15 @@ class Settings(BaseSettings):
 
     # Config change counts as authorized if a change on that device ran this recently.
     drift_correlation_minutes: int = 60
+
+    # A device undoes a change unless we reconnect and confirm within this window.
+    # Whole minutes: IOS and Junos accept nothing finer.
+    change_revert_minutes: int = Field(default=2, ge=1, le=120)
+
+    # Longest a job may run, and longest it may wait. A change that waited longer
+    # is released, not run late: nobody expects it to land after its window.
+    job_timeout_minutes: int = Field(default=60, ge=1)
+    job_queue_expiry_minutes: int = Field(default=15, ge=1)
 
     # Device credentials for job executors (same pair the poller uses).
     netmiko_username: str = ""

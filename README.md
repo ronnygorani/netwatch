@@ -12,8 +12,11 @@ whole platform can be run and demonstrated on one machine.
 ## Features
 
 - Change management: propose a config change, review the diff the device itself
-  computes, require approval from a second person, execute in the background,
-  validate afterwards, and roll back automatically on failure
+  computes, and require approval from a second person. Only that approved diff is
+  ever pushed
+- Self-reverting changes: every commit carries an undo timer on the device. If
+  NetWatch cannot reconnect and confirm, the device restores itself, even when the
+  change cut off management access. Rollouts stop at the first device with a problem
 - Config templating with global/site/device variable inheritance, so a VLAN is
   declared once at the site level and every switch there inherits it
 - Config drift detection correlated with the change workflow: every config change
@@ -90,6 +93,8 @@ A three-switch Arista cEOS lab topology for ContainerLab is included under
 | GET    | `/v1/backups/{id}`          | Config backup content          | `backups:read` |
 | POST   | `/v1/auth/login`            | Obtain a JWT                   | none           |
 | POST   | `/v1/changes`               | Propose a config change        | operator       |
+| GET    | `/v1/changes/{id}`          | Change with its device diffs   | viewer         |
+| POST   | `/v1/changes/{id}/preview`  | Retry a failed device preview  | operator       |
 | POST   | `/v1/changes/{id}/approve`  | Approve (never your own)       | approver       |
 | POST   | `/v1/changes/{id}/execute`  | Execute an approved change     | operator       |
 | PUT    | `/v1/variables`             | Set variables for a scope      | operator       |

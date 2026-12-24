@@ -3,6 +3,7 @@ from sqlalchemy.orm import Session
 
 from app.auth import require_scope
 from app.database import get_db
+from app.job_recovery import abandon_undelivered
 from app.models.api_key import ApiKey
 from app.models.job import Job
 from app.queue import enqueue_job
@@ -24,7 +25,13 @@ def create_job(
     db.add(job)
     db.commit()
     db.refresh(job)
-    enqueue_job(job.id)
+    try:
+        enqueue_job(job.id)
+    except Exception:
+        abandon_undelivered(db, job, "Job queue unavailable")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Job queue unavailable"
+        ) from None
     return job
 
 
