@@ -13,7 +13,7 @@ from app.models.drift import DriftEvent
 
 # "executing" is required: the post-change snapshot is taken inside the job,
 # before the change reaches a terminal status.
-EXECUTION_STATUSES = ("executing", "succeeded", "failed", "rolled_back")
+EXECUTION_STATUSES = ("executing", "succeeded", "failed", "rolled_back", "needs_attention")
 
 _CANDIDATE_LIMIT = 200
 
@@ -33,7 +33,9 @@ def build_diff(previous: str, current: str) -> str:
     )
 
 
-def find_explaining_change(db: Session, device: Device, detected_at: datetime) -> Change | None:
+def find_explaining_change(
+    db: Session, device: Device, detected_at: datetime, ignore_change_id: int | None = None
+) -> Change | None:
     window_start = detected_at - timedelta(minutes=settings.drift_correlation_minutes)
     # device_ids is JSON; array containment is not portable across SQLite and
     # Postgres, so the recent slice is filtered here.
@@ -45,8 +47,11 @@ def find_explaining_change(db: Session, device: Device, detected_at: datetime) -
         .all()
     )
     for change in recent:
-        if device.id not in (change.device_ids or []):
+        if change.id == ignore_change_id or device.id not in (change.device_ids or []):
             continue
+        # executed_at is not stamped until the end, and approval may be days old.
+        if change.status == "executing":
+            return change
         stamp = change.executed_at or change.approved_at
         if stamp is not None and _aware(stamp) >= window_start:
             return change
@@ -54,11 +59,15 @@ def find_explaining_change(db: Session, device: Device, detected_at: datetime) -
 
 
 def record(
-    db: Session, device: Device, previous: ConfigBackup, current: ConfigBackup
+    db: Session,
+    device: Device,
+    previous: ConfigBackup,
+    current: ConfigBackup,
+    ignore_change_id: int | None = None,
 ) -> DriftEvent:
     """Create a drift event for a config change. Caller commits."""
     detected_at = datetime.now(UTC)
-    change = find_explaining_change(db, device, detected_at)
+    change = find_explaining_change(db, device, detected_at, ignore_change_id)
     event = DriftEvent(
         device_id=device.id,
         detected_at=detected_at,

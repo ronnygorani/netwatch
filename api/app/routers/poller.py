@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.auth import require_scope
 from app.config import settings
 from app.database import get_db
+from app.job_recovery import recover_stuck_jobs
 from app.models.api_key import ApiKey
 from app.models.job import Job
 from app.models.metric import Metric
@@ -42,13 +43,15 @@ def record_heartbeat(
         cutoff = datetime.now(UTC) - timedelta(days=settings.metric_retention_days)
         db.query(Metric).filter(Metric.collected_at < cutoff).delete()
 
+    # Before scheduling: a stuck sweep would otherwise block every later one (FM-A11).
+    recover_stuck_jobs(db)
     queued_backup = _maybe_schedule_backup(db)
 
     db.commit()
     if queued_backup is not None:
         # Best effort: the heartbeat is a liveness signal and must not fail
-        # because the queue is unavailable. The job row persists either way and
-        # a later heartbeat will find it pending rather than queueing a second.
+        # because the queue is unavailable. An undelivered job expires and a later
+        # heartbeat schedules a fresh one.
         try:
             enqueue_job(queued_backup)
         except Exception:

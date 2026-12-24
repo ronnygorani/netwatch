@@ -38,6 +38,19 @@ def test_create_job_returns_202_and_queued(client, make_api_key):
     assert body["type"] == "config_backup"
 
 
+def test_broker_outage_is_a_503_and_the_job_is_not_left_queued(client, make_api_key, monkeypatch):
+    from app.routers import jobs as jobs_router
+
+    def down(job_id):
+        raise ConnectionError("redis is down")
+
+    monkeypatch.setattr(jobs_router, "enqueue_job", down)
+    key = make_api_key(name="runner", scopes="jobs:run")
+    resp = client.post("/v1/jobs", json={"type": "config_backup"}, headers={"X-API-Key": key})
+    assert resp.status_code == 503
+    assert client.get("/v1/jobs").json()["items"][0]["status"] == "failed"
+
+
 def test_unknown_job_type_rejected(client, make_api_key):
     key = make_api_key(name="runner", scopes="jobs:run")
     resp = client.post("/v1/jobs", json={"type": "delete_everything"}, headers={"X-API-Key": key})

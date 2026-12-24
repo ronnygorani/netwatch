@@ -69,3 +69,51 @@ def test_stable_network_does_not_requeue_sweeps(client, auth_headers, test_db):
     client.post("/v1/poller/heartbeat", json=HEARTBEAT, headers=auth_headers)
     with test_db.session_factory() as db:
         assert db.query(Job).filter(Job.type == "config_backup").count() == 1
+
+
+def test_lost_sweep_does_not_block_later_ones(client, auth_headers, test_db):
+    """A job the broker lost once blocked every scheduled sweep for months (FM-A11)."""
+    from datetime import UTC, datetime, timedelta
+
+    from app.models.job import Job
+
+    with test_db.session_factory() as db:
+        lost = Job(
+            type="config_backup",
+            params={},
+            requested_by="scheduler",
+            created_at=datetime.now(UTC) - timedelta(days=139),
+        )
+        db.add(lost)
+        db.commit()
+        lost_id = lost.id
+
+    client.post("/v1/poller/heartbeat", json=HEARTBEAT, headers=auth_headers)
+    with test_db.session_factory() as db:
+        assert db.get(Job, lost_id).status == "failed"
+        fresh = db.query(Job).filter(Job.id != lost_id).one()
+        assert fresh.status == "queued"
+
+
+def test_recent_jobs_are_left_alone(client, auth_headers, test_db):
+    from datetime import UTC, datetime
+
+    from app.models.job import Job
+
+    with test_db.session_factory() as db:
+        db.add_all(
+            [
+                Job(type="config_backup", params={}, requested_by="s"),
+                Job(
+                    type="config_backup",
+                    params={},
+                    requested_by="s",
+                    status="running",
+                    started_at=datetime.now(UTC),
+                ),
+            ]
+        )
+        db.commit()
+    client.post("/v1/poller/heartbeat", json=HEARTBEAT, headers=auth_headers)
+    with test_db.session_factory() as db:
+        assert sorted(j.status for j in db.query(Job)) == ["queued", "running"]

@@ -22,4 +22,4 @@ def get_queue() -> Queue:
 def enqueue_job(job_id: int) -> None:
     """Hand a persisted job's id to the worker. The worker loads the row itself;
     the queue only carries the id, never the payload."""
-    get_queue().enqueue("app.jobs.run_job", job_id)
+    get_queue().enqueue("app.jobs.run_job", job_id, job_timeout=settings.job_timeout_minutes * 60)

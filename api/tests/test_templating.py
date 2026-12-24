@@ -173,7 +173,8 @@ def test_template_write_requires_operator(client, test_db):
 # --- change workflow integration ---
 
 
-def test_change_from_template_renders_per_device_at_proposal(client, test_db):
+def test_change_from_template_renders_per_device_at_proposal(client, test_db, monkeypatch):
+    monkeypatch.setattr("app.routers.changes.enqueue_job", lambda job_id: None)
     creds = _operator(test_db)
     hq = _device(test_db, hostname="hq-sw", ip="10.0.0.1", site="HQ")
     branch = _device(test_db, hostname="br-sw", ip="10.0.0.2", site="Branch-B")
