@@ -22,6 +22,36 @@ def _aware(value: datetime) -> datetime:
     return value if value.tzinfo else value.replace(tzinfo=UTC)
 
 
+def coverage(db: Session) -> dict:
+    """Whether drift detection is actually looking. Zero drift means nothing without it."""
+    now = datetime.now(UTC)
+    interval = settings.backup_interval_hours
+    devices = db.query(Device).filter(Device.is_active.is_(True)).order_by(Device.hostname).all()
+    # Two missed sweeps, so one slow run does not raise an alarm. A device never
+    # checked is measured from when it was added.
+    cutoff = now - timedelta(hours=interval * 2)
+    overdue = [d for d in devices if _aware(d.config_checked_at or d.created_at) < cutoff]
+    if interval <= 0:
+        state = "disabled"
+    elif not devices:
+        state = "no_devices"
+    else:
+        state = "stale" if overdue else "ok"
+    return {
+        "state": state,
+        "interval_hours": interval,
+        "devices": len(devices),
+        "overdue": [
+            {"hostname": d.hostname, "last_checked_at": d.config_checked_at} for d in overdue
+        ]
+        if interval > 0
+        else [],
+        "open_unauthorized": db.query(DriftEvent)
+        .filter(DriftEvent.status == "open", DriftEvent.classification == "unauthorized")
+        .count(),
+    }
+
+
 def build_diff(previous: str, current: str) -> str:
     return "".join(
         difflib.unified_diff(

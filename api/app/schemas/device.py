@@ -36,4 +36,5 @@ class DeviceResponse(BaseModel):
     port: int
     is_active: bool
     nautobot_id: str | None
+    config_checked_at: datetime | None
     created_at: datetime

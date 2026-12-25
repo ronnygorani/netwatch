@@ -21,5 +21,19 @@ class DriftSummary(BaseModel):
     note: str | None
 
 
+class OverdueDevice(BaseModel):
+    hostname: str
+    last_checked_at: datetime | None
+
+
+class DriftCoverage(BaseModel):
+    # ok | stale | disabled | no_devices
+    state: str
+    interval_hours: int
+    devices: int
+    overdue: list[OverdueDevice]
+    open_unauthorized: int
+
+
 class DriftAcknowledge(BaseModel):
     note: str = Field(..., min_length=1, max_length=1000)

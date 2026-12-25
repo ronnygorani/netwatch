@@ -246,3 +246,53 @@ def test_acknowledging_twice_conflicts(client, test_db, monkeypatch, device_id):
     assert first.status_code == 200
     second = client.post(f"/v1/drift/{event_id}/acknowledge", json=body, headers=headers)
     assert second.status_code == 409
+
+
+# --- coverage: is anyone looking? ---
+
+
+def _age_check(test_db, device_id, hours):
+    with test_db.session_factory() as db:
+        device = db.get(Device, device_id)
+        device.config_checked_at = datetime.now(UTC) - timedelta(hours=hours)
+        db.commit()
+
+
+def test_status_is_ok_after_a_sweep_that_found_nothing(client, test_db, monkeypatch, device_id):
+    sweep(test_db, monkeypatch, BASE_CONFIG)
+    _age_check(test_db, device_id, 100)
+    sweep(test_db, monkeypatch, BASE_CONFIG)  # unchanged, but it was looked at
+    body = client.get("/v1/drift/status").json()
+    assert body["state"] == "ok"
+    assert body["overdue"] == []
+
+
+def test_status_names_the_devices_nobody_checked(client, test_db, monkeypatch, device_id):
+    sweep(test_db, monkeypatch, BASE_CONFIG)
+    _age_check(test_db, device_id, 13)
+    body = client.get("/v1/drift/status").json()
+    assert body["state"] == "stale"
+    assert body["overdue"][0]["hostname"] == "leaf1"
+
+
+def test_status_gives_a_new_device_time_to_be_checked(client, test_db, device_id):
+    assert client.get("/v1/drift/status").json()["state"] == "ok"
+    with test_db.session_factory() as db:
+        db.get(Device, device_id).created_at = datetime.now(UTC) - timedelta(days=2)
+        db.commit()
+    body = client.get("/v1/drift/status").json()
+    assert body["state"] == "stale"
+    assert body["overdue"][0]["last_checked_at"] is None
+
+
+def test_status_ignores_inactive_devices(client, test_db, device_id):
+    with test_db.session_factory() as db:
+        db.get(Device, device_id).is_active = False
+        db.commit()
+    assert client.get("/v1/drift/status").json()["state"] == "no_devices"
+
+
+def test_status_counts_open_unauthorized_drift(client, test_db, monkeypatch, device_id):
+    sweep(test_db, monkeypatch, BASE_CONFIG)
+    sweep(test_db, monkeypatch, EDITED_CONFIG)
+    assert client.get("/v1/drift/status").json()["open_unauthorized"] == 1

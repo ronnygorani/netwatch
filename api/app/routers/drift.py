@@ -4,11 +4,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import PlainTextResponse
 from sqlalchemy.orm import Session
 
-from app import audit
+from app import audit, drift
 from app.database import get_db
 from app.models.drift import DriftEvent
 from app.models.user import User
-from app.schemas.drift import DriftAcknowledge, DriftSummary
+from app.schemas.drift import DriftAcknowledge, DriftCoverage, DriftSummary
 from app.schemas.pagination import Page
 from app.security import require_role
 
@@ -42,6 +42,12 @@ def list_drift(
     return Page(
         items=query.offset(offset).limit(limit).all(), total=total, limit=limit, offset=offset
     )
+
+
+@router.get("/status", response_model=DriftCoverage)
+def drift_status(db: Session = Depends(get_db)):
+    """Read this before trusting an empty drift list."""
+    return drift.coverage(db)
 
 
 @router.get("/{event_id}", response_model=DriftSummary)

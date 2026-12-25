@@ -172,6 +172,11 @@
     </div>
 
     <div class="stat">
+      <span class="stat-label">Config Checks</span>
+      <span class="stat-value" id="stat-snapshots">—</span>
+    </div>
+
+    <div class="stat">
       <span class="stat-label">Config Drift</span>
       <span class="stat-value" id="stat-drift">—</span>
     </div>
@@ -202,6 +207,7 @@
   <script>
     const API_BASE = 'http://localhost:8000';
     const POLL_INTERVAL_MS = 5000;
+    let collectorIntervalSec = 60;  // learned from the poller's own heartbeat
 
     async function refreshHealth() {
       const errorBanner = document.getElementById('error-banner');
@@ -265,9 +271,11 @@
         }
         const p = pollers[0];
         const ageSec = Math.round((Date.now() - new Date(p.last_seen_at).getTime()) / 1000);
+        collectorIntervalSec = p.interval_seconds;
         const stale = ageSec > p.interval_seconds * 2;
-        const label = `${p.devices_polled} devices, ${p.failures} failed, ${ageSec}s ago`;
-        setValue('stat-poller', stale ? `stale: ${label}` : label, stale ? 'degraded' : 'healthy');
+        const label = `${p.devices_polled} devices, ${p.failures} failed, ${formatAge(ageSec)} ago`;
+        setValue('stat-poller', stale ? `stale: ${label}` : label,
+          stale ? 'degraded' : p.failures ? 'unknown' : 'healthy');
       } catch {
         setValue('stat-poller', 'unreachable', 'degraded');
       }
@@ -296,18 +304,43 @@
       }
     }
 
-    // Only unexplained drift is alertable; approved changes are already accounted for.
+    // "No drift" is only good news if every device was actually checked (FM-A11).
     async function refreshDrift() {
       try {
-        const resp = await fetch(
-          `${API_BASE}/v1/drift?status=open&classification=unauthorized&limit=1`);
-        const total = (await resp.json()).total;
-        setValue('stat-drift',
-          total ? `${total} unexplained` : 'none unexplained',
-          total ? 'degraded' : 'healthy');
+        const resp = await fetch(`${API_BASE}/v1/drift/status`);
+        const d = await resp.json();
+        const open = d.open_unauthorized;
+
+        if (d.state === 'stale') setValue('stat-snapshots', describeOverdue(d), 'degraded');
+        else if (d.state === 'ok') setValue('stat-snapshots', 'all checked', 'healthy');
+        else setValue('stat-snapshots', d.state.replace('_', ' '), 'unknown');
+
+        if (open) setValue('stat-drift', `${open} unexplained`, 'degraded');
+        else if (d.state === 'ok') setValue('stat-drift', 'none unexplained', 'healthy');
+        else setValue('stat-drift', 'none known, not fully checked', 'unknown');
       } catch {
+        setValue('stat-snapshots', 'unreachable', 'degraded');
         setValue('stat-drift', 'unreachable', 'degraded');
       }
+    }
+
+    function describeOverdue(d) {
+      const first = d.overdue[0];
+      if (d.overdue.length > 1) return `${d.overdue.length} of ${d.devices} not checked recently`;
+      return first.last_checked_at
+        ? `${first.hostname} last checked ${formatAge(ageSeconds(first.last_checked_at))} ago`
+        : `${first.hostname} never checked`;
+    }
+
+    function ageSeconds(iso) {
+      return Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
+    }
+
+    function formatAge(sec) {
+      if (sec < 120) return `${sec}s`;
+      if (sec < 7200) return `${Math.round(sec / 60)}m`;
+      if (sec < 172800) return `${Math.round(sec / 3600)}h`;
+      return `${Math.round(sec / 86400)}d`;
     }
 
     // Escape API-supplied text before innerHTML insertion (stored XSS, FM-A7).
@@ -324,23 +357,25 @@
           fetch(`${API_BASE}/v1/devices?limit=500`),
           fetch(`${API_BASE}/v1/metrics/latest`),
         ]);
-        const devices = (await devicesResp.json()).items;
+        const devices = (await devicesResp.json()).items.filter(d => d.is_active);
         const metrics = (await metricsResp.json()).items;
 
         const metricsByDevice = {};
         metrics.forEach(m => { metricsByDevice[m.device_id] = m; });
 
         if (devices.length === 0) {
-          body.innerHTML = '<div style="color:#8b949e;font-size:0.85rem;padding:0.5rem 0">No devices in inventory. Add one via POST /devices.</div>';
+          body.innerHTML = '<div style="color:#8b949e;font-size:0.85rem;padding:0.5rem 0">No active devices in inventory.</div>';
           return;
         }
 
         const rows = devices.map(d => {
           const m = metricsByDevice[d.id];
-          const status = m ? m.status : 'unknown';
-          const statusClass = status === 'up' ? 'healthy' : status === 'unknown' ? 'unknown' : 'degraded';
-          const cpu = m?.cpu_percent != null ? `${m.cpu_percent}%` : '—';
-          const mem = m?.memory_percent != null ? `${m.memory_percent}%` : '—';
+          const age = m ? ageSeconds(m.collected_at) : null;
+          const stale = m && age > collectorIntervalSec * 3;
+          const status = !m ? 'no data' : stale ? `no data for ${formatAge(age)}` : m.status;
+          const statusClass = { up: 'healthy', down: 'degraded', unreachable: 'degraded' }[status] ?? 'unknown';
+          const cpu = !stale && m?.cpu_percent != null ? `${m.cpu_percent}%` : '—';
+          const mem = !stale && m?.memory_percent != null ? `${m.memory_percent}%` : '—';
           return `
             <div class="stat">
               <span class="stat-label">${esc(d.hostname)}<br><small style="color:#484f58">${esc(d.site)} · ${esc(d.ip_address)}</small></span>

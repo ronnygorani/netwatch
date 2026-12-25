@@ -63,7 +63,7 @@ def test_stable_network_does_not_requeue_sweeps(client, auth_headers, test_db):
     with test_db.session_factory() as db:
         job = db.query(Job).filter(Job.type == "config_backup").one()
         job.status = "succeeded"
-        job.finished_at = datetime.now(UTC)
+        job.started_at = job.finished_at = datetime.now(UTC)
         db.commit()
 
     client.post("/v1/poller/heartbeat", json=HEARTBEAT, headers=auth_headers)
@@ -117,3 +117,46 @@ def test_recent_jobs_are_left_alone(client, auth_headers, test_db):
     client.post("/v1/poller/heartbeat", json=HEARTBEAT, headers=auth_headers)
     with test_db.session_factory() as db:
         assert sorted(j.status for j in db.query(Job)) == ["queued", "running"]
+
+
+def _finished_sweep(test_db, *, status, minutes_ago, params=None):
+    from datetime import UTC, datetime, timedelta
+
+    from app.models.job import Job
+
+    when = datetime.now(UTC) - timedelta(minutes=minutes_ago)
+    with test_db.session_factory() as db:
+        db.add(
+            Job(
+                type="config_backup",
+                params=params or {},
+                requested_by="s",
+                status=status,
+                started_at=when,
+                finished_at=when,
+            )
+        )
+        db.commit()
+
+
+def _queued_sweeps(client, auth_headers, test_db) -> int:
+    from app.models.job import Job
+
+    client.post("/v1/poller/heartbeat", json=HEARTBEAT, headers=auth_headers)
+    with test_db.session_factory() as db:
+        return db.query(Job).filter(Job.status == "queued").count()
+
+
+def test_failed_sweep_is_not_retried_on_every_heartbeat(client, auth_headers, test_db):
+    _finished_sweep(test_db, status="failed", minutes_ago=2)
+    assert _queued_sweeps(client, auth_headers, test_db) == 0
+
+
+def test_failed_sweep_is_retried_before_the_full_interval(client, auth_headers, test_db):
+    _finished_sweep(test_db, status="failed", minutes_ago=20)
+    assert _queued_sweeps(client, auth_headers, test_db) == 1
+
+
+def test_backup_of_one_device_does_not_postpone_the_sweep(client, auth_headers, test_db):
+    _finished_sweep(test_db, status="succeeded", minutes_ago=1, params={"device_ids": [1]})
+    assert _queued_sweeps(client, auth_headers, test_db) == 1

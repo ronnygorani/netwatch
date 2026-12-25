@@ -2,7 +2,6 @@ import logging
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, status
-from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.auth import require_scope
@@ -19,6 +18,8 @@ from app.schemas.heartbeat import HeartbeatCreate, HeartbeatResponse
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/poller", tags=["poller"])
+
+_SWEEP_RETRY = timedelta(minutes=15)
 
 
 @router.post("/heartbeat", response_model=HeartbeatResponse, status_code=status.HTTP_201_CREATED)
@@ -61,24 +62,35 @@ def record_heartbeat(
 
 
 def _maybe_schedule_backup(db: Session) -> int | None:
-    """Queue a config snapshot sweep when the last one is older than the interval.
+    """Queue a config snapshot sweep when one is due.
 
     Same piggyback pattern as retention: the heartbeat is a reliable tick, so
     periodic work rides it rather than requiring a scheduler.
 
-    Measured from the last sweep, not the newest backup row: backups are
-    change-only, so a stable network would look permanently overdue (FM-A10).
+    Measured from the last attempt, not the newest backup row (backups are
+    change-only, FM-A10) and not the last success (an unreachable network would
+    then be retried on every heartbeat).
     """
     if settings.backup_interval_hours <= 0:
         return None
-    cutoff = datetime.now(UTC) - timedelta(hours=settings.backup_interval_hours)
-    last_sweep = (
-        db.query(func.max(Job.finished_at))
-        .filter(Job.type == "config_backup", Job.status == "succeeded")
-        .scalar()
+    interval = timedelta(hours=settings.backup_interval_hours)
+    recent = (
+        db.query(Job)
+        # started_at is null on a job lost before any worker saw it: not an attempt.
+        .filter(
+            Job.type == "config_backup",
+            Job.finished_at.isnot(None),
+            Job.started_at.isnot(None),
+        )
+        .order_by(Job.id.desc())
+        .limit(50)
     )
-    if last_sweep is not None and last_sweep.replace(tzinfo=UTC) > cutoff:
-        return None
+    # A backup of hand-picked devices is not a sweep.
+    last_sweep = next((j for j in recent if not (j.params or {}).get("device_ids")), None)
+    if last_sweep is not None:
+        wait = interval if last_sweep.status == "succeeded" else min(interval, _SWEEP_RETRY)
+        if last_sweep.finished_at.replace(tzinfo=UTC) > datetime.now(UTC) - wait:
+            return None
     # Avoid piling up duplicates if the worker is down or slow.
     pending = (
         db.query(Job)

@@ -7,7 +7,13 @@ import httpx
 from napalm import get_network_driver
 from napalm.base.exceptions import ConnectionException
 from netmiko import ConnectHandler, NetmikoAuthenticationException, NetmikoTimeoutException
-from parsers import metrics_from_napalm, parse_cpu, parse_memory, parse_uptime_seconds
+from parsers import (
+    metrics_from_napalm,
+    parse_cpu,
+    parse_memory,
+    parse_uptime_seconds,
+    reachable_status,
+)
 from runner import poll_all
 
 logging.basicConfig(
@@ -99,10 +105,11 @@ def poll_device_napalm(device: dict) -> dict:
         conn.close()
 
     raw = json.dumps({"facts": facts, "environment": environment}, default=str)
+    metrics = metrics_from_napalm(facts, environment)
     return {
         "device_id": device["id"],
-        "status": "up",
-        **metrics_from_napalm(facts, environment),
+        "status": reachable_status(metrics),
+        **metrics,
         "raw_output": raw[:RAW_OUTPUT_LIMIT],
     }
 
@@ -122,6 +129,8 @@ def poll_device(device: dict) -> dict:
 
 
 def poll_device_netmiko(device: dict) -> dict:
+    """SSH fallback. The commands are Cisco's; elsewhere a login only proves the
+    device is alive, which reports as degraded."""
     connection_params = {
         "device_type": device["device_type"],
         "host": device["ip_address"],
@@ -133,17 +142,22 @@ def poll_device_netmiko(device: dict) -> dict:
     }
     try:
         with ConnectHandler(**connection_params) as conn:
+            if not device["device_type"].startswith("cisco_"):
+                return {"device_id": device["id"], "status": "degraded"}
             cpu_out = conn.send_command("show processes cpu | include CPU utilization")
             mem_out = conn.send_command("show processes memory | include Processor")
             ver_out = conn.send_command("show version | include uptime")
 
         raw = f"CPU:\n{cpu_out}\n\nMEM:\n{mem_out}\n\nVER:\n{ver_out}"
-        return {
-            "device_id": device["id"],
-            "status": "up",
+        metrics = {
             "cpu_percent": parse_cpu(cpu_out),
             "memory_percent": parse_memory(mem_out),
             "uptime_seconds": parse_uptime_seconds(ver_out),
+        }
+        return {
+            "device_id": device["id"],
+            "status": reachable_status(metrics),
+            **metrics,
             "raw_output": raw[:RAW_OUTPUT_LIMIT],
         }
     except NetmikoAuthenticationException:

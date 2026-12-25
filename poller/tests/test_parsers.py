@@ -6,7 +6,13 @@ parsing bug found in the field becomes a regression case.
 """
 
 import pytest
-from parsers import metrics_from_napalm, parse_cpu, parse_memory, parse_uptime_seconds
+from parsers import (
+    metrics_from_napalm,
+    parse_cpu,
+    parse_memory,
+    parse_uptime_seconds,
+    reachable_status,
+)
 
 
 @pytest.mark.parametrize(
@@ -91,3 +97,9 @@ def test_metrics_from_napalm_empty_everything():
 def test_metrics_from_napalm_zero_available_ram_no_crash():
     result = metrics_from_napalm({}, {"memory": {"available_ram": 0, "used_ram": 0}})
     assert result["memory_percent"] is None
+
+
+def test_no_readings_means_degraded_not_up():
+    blank = {"cpu_percent": None, "memory_percent": None, "uptime_seconds": None}
+    assert reachable_status(blank) == "degraded"
+    assert reachable_status({**blank, "cpu_percent": 0.0}) == "up"

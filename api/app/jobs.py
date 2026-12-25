@@ -1,7 +1,7 @@
 """Job executors, run by the worker process.
 
 Each executor receives a job id, does the work, and records the outcome.
-The dispatcher owns the state transitions so every job type gets identical
+An executor that finished but achieved nothing sets job.error. The dispatcher owns the state transitions so every job type gets identical
 running/succeeded/failed bookkeeping.
 """
 
@@ -35,6 +35,7 @@ def _backup_one(db, device: Device, before_change: int | None = None) -> str:
     before_change: drift found just before a change runs is not that change's doing.
     """
     content = _get_running_config(device)
+    device.config_checked_at = datetime.now(UTC)
     content_hash = hashlib.sha256(content.encode()).hexdigest()
 
     latest = (
@@ -79,6 +80,8 @@ def execute_config_backup(db, job: Job) -> dict:
     result = {"devices": len(devices), **outcomes}
     if errors:
         result["errors"] = errors
+    if devices and outcomes["failed"] == len(devices):
+        job.error = "Could not read the config of any device"
     return result
 
 
@@ -218,7 +221,7 @@ def run_job(job_id: int) -> None:
 
         try:
             job.result = EXECUTORS[job.type](db, job)
-            job.status = "succeeded"
+            job.status = "failed" if job.error else "succeeded"
         except Exception as exc:
             db.rollback()
             abandon(db, job, str(exc))
