@@ -98,7 +98,7 @@ def test_development_never_signs_with_a_published_secret(secret):
 # --- login ---
 
 
-def test_repeated_failures_are_blocked_even_with_the_right_password(client, test_db):
+def test_repeated_failures_are_blocked_until_the_next_minute(client, test_db, limiter_clock):
     creds = make_user(test_db)
     wrong = {**creds, "password": "wrong"}
     for _ in range(settings.login_failures_per_user):
@@ -106,6 +106,8 @@ def test_repeated_failures_are_blocked_even_with_the_right_password(client, test
     blocked = login(client, creds)
     assert blocked.status_code == 429
     assert blocked.headers["Retry-After"] == "60"
+    limiter_clock.now += 60
+    assert login(client, creds).status_code == 200
 
 
 def test_one_address_cannot_lock_a_user_out_elsewhere(client, test_db):

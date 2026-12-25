@@ -7,16 +7,20 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app import rate_limit
 from app.auth import generate_key, hash_key
 from app.database import Base, get_db
 from app.main import create_app
 from app.models.api_key import ApiKey
-from app.rate_limit import limiter
 
 
 @pytest.fixture(autouse=True)
-def fresh_rate_limits():
-    limiter.reset()
+def limiter_clock(monkeypatch):
+    """Frozen: a test crossing a real minute boundary would get a fresh allowance."""
+    clock = SimpleNamespace(now=1_000_000.0)
+    monkeypatch.setattr(rate_limit, "time", SimpleNamespace(time=lambda: clock.now))
+    rate_limit.limiter.reset()
+    return clock
 
 
 @pytest.fixture
