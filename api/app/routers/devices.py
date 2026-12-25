@@ -1,7 +1,8 @@
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app import audit
 from app.auth import require_scope
 from app.database import get_db
 from app.models.api_key import ApiKey
@@ -11,7 +12,7 @@ from app.schemas.pagination import Page
 
 router = APIRouter(prefix="/devices", tags=["devices"])
 
-# Writes require devices:write; reads stay open until human auth (Phase 6).
+# Writes require devices:write; reads stay open while the dashboard has no login.
 
 
 @router.get("", response_model=Page[DeviceResponse])
@@ -40,8 +41,9 @@ def get_device(device_id: int, db: Session = Depends(get_db)):
 @router.post("", response_model=DeviceResponse, status_code=status.HTTP_201_CREATED)
 def create_device(
     payload: DeviceCreate,
+    request: Request,
     db: Session = Depends(get_db),
-    _key: ApiKey = Depends(require_scope("devices:write")),
+    key: ApiKey = Depends(require_scope("devices:write")),
 ):
     existing = db.query(Device).filter(Device.ip_address == str(payload.ip_address)).first()
     if existing:
@@ -52,6 +54,16 @@ def create_device(
     device = Device(**payload.model_dump(mode="json"))
     db.add(device)
     try:
+        db.flush()  # assigns the id the audit record needs
+        audit.record(
+            db,
+            actor=key.name,
+            actor_type="service",
+            action="device.create",
+            resource=f"devices/{device.id}",
+            detail={"hostname": device.hostname, "ip_address": device.ip_address},
+            request=request,
+        )
         db.commit()
     except IntegrityError:
         # Concurrent create with the same IP can slip past the check (FM-A2).
@@ -68,8 +80,9 @@ def create_device(
 def update_device(
     device_id: int,
     payload: DeviceUpdate,
+    request: Request,
     db: Session = Depends(get_db),
-    _key: ApiKey = Depends(require_scope("devices:write")),
+    key: ApiKey = Depends(require_scope("devices:write")),
 ):
     device = db.query(Device).filter(Device.id == device_id).first()
     if not device:
@@ -79,8 +92,21 @@ def update_device(
             status_code=status.HTTP_409_CONFLICT,
             detail="Device is managed by the source of truth; make changes in Nautobot",
         )
+    changes = {}
     for field, value in payload.model_dump(exclude_none=True).items():
-        setattr(device, field, value)
+        if getattr(device, field) != value:
+            changes[field] = {"from": getattr(device, field), "to": value}
+            setattr(device, field, value)
+    if changes:
+        audit.record(
+            db,
+            actor=key.name,
+            actor_type="service",
+            action="device.update",
+            resource=f"devices/{device.id}",
+            detail=changes,
+            request=request,
+        )
     db.commit()
     db.refresh(device)
     return device
@@ -89,8 +115,9 @@ def update_device(
 @router.delete("/{device_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_device(
     device_id: int,
+    request: Request,
     db: Session = Depends(get_db),
-    _key: ApiKey = Depends(require_scope("devices:write")),
+    key: ApiKey = Depends(require_scope("devices:write")),
 ):
     device = db.query(Device).filter(Device.id == device_id).first()
     if not device:
@@ -102,5 +129,14 @@ def delete_device(
             status_code=status.HTTP_409_CONFLICT,
             detail="Device is managed by the source of truth; remove it in Nautobot",
         )
+    audit.record(
+        db,
+        actor=key.name,
+        actor_type="service",
+        action="device.delete",
+        resource=f"devices/{device.id}",
+        detail={"hostname": device.hostname, "ip_address": device.ip_address},
+        request=request,
+    )
     db.delete(device)
     db.commit()

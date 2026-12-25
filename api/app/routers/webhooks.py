@@ -43,4 +43,4 @@ async def nautobot_webhook(request: Request, db: Session = Depends(get_db)):
     except (ValueError, AttributeError):
         pass  # payload is informational; the sync reconciles everything anyway
 
-    return run_sync_or_raise(db)
+    return run_sync_or_raise(db, actor="nautobot-webhook")

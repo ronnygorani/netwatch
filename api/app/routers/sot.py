@@ -10,14 +10,14 @@ from app.nautobot import full_sync, last_sync
 router = APIRouter(prefix="/sot", tags=["source-of-truth"])
 
 
-def run_sync_or_raise(db: Session) -> dict:
+def run_sync_or_raise(db: Session, actor: str) -> dict:
     if not settings.nautobot_token:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Source of truth not configured (NAUTOBOT_TOKEN is empty)",
         )
     try:
-        return full_sync(db)
+        return full_sync(db, actor)
     except HTTPException:
         raise
     except Exception as exc:
@@ -30,9 +30,9 @@ def run_sync_or_raise(db: Session) -> dict:
 @router.post("/sync")
 def sync_from_nautobot(
     db: Session = Depends(get_db),
-    _key: ApiKey = Depends(require_scope("sot:sync")),
+    key: ApiKey = Depends(require_scope("sot:sync")),
 ):
-    return run_sync_or_raise(db)
+    return run_sync_or_raise(db, actor=key.name)
 
 
 @router.get("/status")

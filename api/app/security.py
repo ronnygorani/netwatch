@@ -10,12 +10,14 @@ import secrets
 from datetime import UTC, datetime, timedelta
 
 import jwt
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Security, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 
+from app.auth import api_key_header, authenticate_key
 from app.config import settings
 from app.database import get_db
+from app.models.api_key import ApiKey
 from app.models.user import User
 
 # Ordered: a role satisfies any requirement at or below its level.
@@ -39,6 +41,16 @@ def verify_password(password: str, stored: str) -> bool:
     except (ValueError, AttributeError):
         return False
     return hmac.compare_digest(digest.hex(), expected)
+
+
+# Matches no password, but costs as much to check as a real hash.
+_NO_SUCH_USER = f"pbkdf2_sha256${_PBKDF2_ROUNDS}${'0' * 32}${'0' * 64}"
+
+
+def verify_login(user: User | None, password: str) -> bool:
+    """Always hashes, so response time does not reveal which usernames exist."""
+    matches = verify_password(password, user.password_hash if user else _NO_SUCH_USER)
+    return matches and user is not None and user.is_active
 
 
 def create_access_token(user: User) -> str:
@@ -73,15 +85,34 @@ def current_user(
     return user
 
 
+def _check_role(user: User, minimum: str) -> User:
+    if ROLE_LEVELS[user.role] < ROLE_LEVELS[minimum]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Requires role '{minimum}' or higher; you are '{user.role}'",
+        )
+    return user
+
+
 def require_role(minimum: str):
     """Dependency factory: `Depends(require_role("approver"))`."""
 
     def _check(user: User = Depends(current_user)) -> User:
-        if ROLE_LEVELS[user.role] < ROLE_LEVELS[minimum]:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Requires role '{minimum}' or higher; you are '{user.role}'",
-            )
-        return user
+        return _check_role(user, minimum)
+
+    return _check
+
+
+def require_role_or_scope(role: str, scope: str):
+    """For reads that both people and services need."""
+
+    def _check(
+        token: str | None = Depends(oauth2_scheme),
+        raw_key: str | None = Security(api_key_header),
+        db: Session = Depends(get_db),
+    ) -> User | ApiKey:
+        if raw_key:
+            return authenticate_key(raw_key, scope, db)
+        return _check_role(current_user(token, db), role)
 
     return _check

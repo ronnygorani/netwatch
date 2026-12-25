@@ -2,18 +2,21 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import PlainTextResponse
 from sqlalchemy.orm import Session
 
-from app.auth import require_scope
 from app.database import get_db
-from app.models.api_key import ApiKey
 from app.models.config_backup import ConfigBackup
 from app.models.device import Device
 from app.schemas.job import BackupSummary
 from app.schemas.pagination import Page
+from app.security import require_role_or_scope
 
 router = APIRouter(tags=["backups"])
 
 
-@router.get("/devices/{device_id}/backups", response_model=Page[BackupSummary])
+@router.get(
+    "/devices/{device_id}/backups",
+    response_model=Page[BackupSummary],
+    dependencies=[Depends(require_role_or_scope("viewer", "backups:read"))],
+)
 def list_backups(
     device_id: int,
     limit: int = Query(default=50, ge=1, le=500),
@@ -32,13 +35,13 @@ def list_backups(
     return Page(items=items, total=total, limit=limit, offset=offset)
 
 
-@router.get("/backups/{backup_id}", response_class=PlainTextResponse)
-def get_backup_content(
-    backup_id: int,
-    db: Session = Depends(get_db),
-    # Config content holds secrets (password hashes); reading it is scoped.
-    _key: ApiKey = Depends(require_scope("backups:read")),
-):
+@router.get(
+    "/backups/{backup_id}",
+    response_class=PlainTextResponse,
+    # A full config holds secrets (password hashes), so viewers are not enough.
+    dependencies=[Depends(require_role_or_scope("operator", "backups:read"))],
+)
+def get_backup_content(backup_id: int, db: Session = Depends(get_db)):
     backup = db.get(ConfigBackup, backup_id)
     if backup is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Backup not found")

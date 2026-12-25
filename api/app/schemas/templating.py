@@ -1,3 +1,4 @@
+import re
 from datetime import datetime
 from typing import Literal
 
@@ -34,6 +35,9 @@ class VariableSet(BaseModel):
             raise ValueError("global variables take no scope_ref")
         if self.scope != "global" and not self.scope_ref:
             raise ValueError(f"{self.scope} variables require a scope_ref")
+        # Nine digits stays inside the integer id column; "007" would never match device 7.
+        if self.scope == "device" and not re.fullmatch(r"[1-9][0-9]{0,8}", self.scope_ref):
+            raise ValueError("device variables take a device id as scope_ref")
         return self
 
 

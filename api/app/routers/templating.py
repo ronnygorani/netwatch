@@ -22,8 +22,11 @@ from app.templating import render_for_device, resolve_variables
 
 router = APIRouter(tags=["templating"])
 
+# Variables and rendered config can hold secrets such as SNMP communities.
+viewer_only = Depends(require_role("viewer"))
 
-@router.get("/templates", response_model=Page[TemplateResponse])
+
+@router.get("/templates", response_model=Page[TemplateResponse], dependencies=[viewer_only])
 def list_templates(
     limit: int = Query(default=50, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
@@ -89,7 +92,7 @@ def delete_template(
     db.commit()
 
 
-@router.get("/variables", response_model=Page[VariableResponse])
+@router.get("/variables", response_model=Page[VariableResponse], dependencies=[viewer_only])
 def list_variables(db: Session = Depends(get_db)):
     items = db.query(ConfigVariable).order_by(ConfigVariable.scope, ConfigVariable.scope_ref).all()
     return Page(items=items, total=len(items), limit=len(items) or 1, offset=0)
@@ -103,7 +106,7 @@ def set_variables(
     user: User = Depends(require_role("operator")),
 ):
     """Replace the variable set at one scope. Ansible group_vars, as an endpoint."""
-    if payload.scope == "device" and db.get(Device, int(payload.scope_ref or 0)) is None:
+    if payload.scope == "device" and db.get(Device, int(payload.scope_ref)) is None:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Unknown device id"
         )
@@ -139,7 +142,7 @@ def set_variables(
     return row
 
 
-@router.get("/devices/{device_id}/variables")
+@router.get("/devices/{device_id}/variables", dependencies=[viewer_only])
 def get_resolved_variables(device_id: int, db: Session = Depends(get_db)):
     """The merged result for one device. Answers 'why does this device have this value?'"""
     device = db.get(Device, device_id)
@@ -152,7 +155,11 @@ def get_resolved_variables(device_id: int, db: Session = Depends(get_db)):
     }
 
 
-@router.post("/templates/{name}/render", response_model=list[RenderResponse])
+@router.post(
+    "/templates/{name}/render",
+    response_model=list[RenderResponse],
+    dependencies=[viewer_only],
+)
 def render_template(
     name: str,
     device_ids: list[int],

@@ -22,7 +22,7 @@ whole platform can be run and demonstrated on one machine.
 - Config drift detection correlated with the change workflow: every config change
   is recorded with a diff and marked authorized or unauthorized depending on
   whether an approved change explains it
-- Append-only audit trail of every state-changing action
+- Append-only audit trail of changes, device edits, jobs, inventory syncs and logins
 - Device inventory synced from Nautobot as the source of truth, with full CRUD
   over a versioned REST API (`/v1`)
 - Scheduled SSH health polling (CPU, memory, uptime) with a bounded concurrent
@@ -31,6 +31,8 @@ whole platform can be run and demonstrated on one machine.
 - Collector heartbeat with staleness detection: a dead poller shows up red on the
   dashboard instead of leaving stale data that looks healthy
 - Pagination, per-key rate limiting, and automatic metric retention
+- Safe by default: refuses to run outside development with placeholder secrets,
+  and slows password guessing without letting an outsider lock an account
 - Honest status: "no drift" is only shown as good news when every device was
   actually checked, and a device that answers without readings is degraded, not up
 - Database schema managed entirely by Alembic migrations
@@ -91,8 +93,8 @@ A three-switch Arista cEOS lab topology for ContainerLab is included under
 | POST   | `/v1/sot/sync`              | Sync inventory from Nautobot   | `sot:sync`     |
 | POST   | `/v1/webhooks/nautobot`     | Source-of-truth change event   | HMAC signature |
 | POST   | `/v1/jobs`                  | Queue a background job         | `jobs:run`     |
-| GET    | `/v1/jobs/{id}`             | Job status and result          | none           |
-| GET    | `/v1/backups/{id}`          | Config backup content          | `backups:read` |
+| GET    | `/v1/jobs/{id}`             | Job status and result          | viewer or `jobs:run` |
+| GET    | `/v1/backups/{id}`          | Config backup content          | operator or `backups:read` |
 | POST   | `/v1/auth/login`            | Obtain a JWT                   | none           |
 | POST   | `/v1/changes`               | Propose a config change        | operator       |
 | GET    | `/v1/changes/{id}`          | Change with its device diffs   | viewer         |
@@ -100,7 +102,8 @@ A three-switch Arista cEOS lab topology for ContainerLab is included under
 | POST   | `/v1/changes/{id}/approve`  | Approve (never your own)       | approver       |
 | POST   | `/v1/changes/{id}/execute`  | Execute an approved change     | operator       |
 | PUT    | `/v1/variables`             | Set variables for a scope      | operator       |
-| POST   | `/v1/templates/{name}/render` | Preview rendered config      | none           |
+| GET    | `/v1/variables`             | Variables at every scope       | viewer         |
+| POST   | `/v1/templates/{name}/render` | Preview rendered config      | viewer         |
 | GET    | `/v1/drift`                 | Observed config changes        | none           |
 | GET    | `/v1/drift/status`          | Whether every device is checked| none           |
 | GET    | `/v1/drift/{id}/diff`       | Unified diff of a drift event  | viewer         |
@@ -108,7 +111,8 @@ A three-switch Arista cEOS lab topology for ContainerLab is included under
 | GET    | `/v1/audit`                 | Audit trail                    | approver       |
 
 Services authenticate with an `X-API-Key` header and scoped keys; people log in
-for a JWT and carry a role (viewer, operator, approver, admin). List endpoints
+for a JWT and carry a role (viewer, operator, approver, admin). Endpoints marked
+`none` are what the dashboard reads, so keep the API on a trusted network. List endpoints
 return `{items, total, limit, offset}` envelopes. Full request and response
 schemas are in the interactive docs at `/docs`.
 

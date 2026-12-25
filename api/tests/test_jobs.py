@@ -12,6 +12,7 @@ from app import jobs as jobs_module
 from app.models.config_backup import ConfigBackup
 from app.models.device import Device
 from app.models.job import Job
+from tests.test_auth_users import bearer, make_user
 
 
 @pytest.fixture(autouse=True)
@@ -48,7 +49,8 @@ def test_broker_outage_is_a_503_and_the_job_is_not_left_queued(client, make_api_
     key = make_api_key(name="runner", scopes="jobs:run")
     resp = client.post("/v1/jobs", json={"type": "config_backup"}, headers={"X-API-Key": key})
     assert resp.status_code == 503
-    assert client.get("/v1/jobs").json()["items"][0]["status"] == "failed"
+    jobs = client.get("/v1/jobs", headers={"X-API-Key": key}).json()
+    assert jobs["items"][0]["status"] == "failed"
 
 
 def test_unknown_job_type_rejected(client, make_api_key):
@@ -62,9 +64,18 @@ def test_get_job_and_list(client, make_api_key):
     created = client.post(
         "/v1/jobs", json={"type": "config_backup"}, headers={"X-API-Key": key}
     ).json()
-    assert client.get(f"/v1/jobs/{created['id']}").json()["id"] == created["id"]
-    assert client.get("/v1/jobs").json()["total"] == 1
-    assert client.get("/v1/jobs/9999").status_code == 404
+    headers = {"X-API-Key": key}
+    assert client.get(f"/v1/jobs/{created['id']}", headers=headers).json()["id"] == created["id"]
+    assert client.get("/v1/jobs", headers=headers).json()["total"] == 1
+    assert client.get("/v1/jobs/9999", headers=headers).status_code == 404
+
+
+def test_jobs_readable_by_people_and_by_keys_that_can_start_them(client, make_api_key, test_db):
+    viewer = bearer(client, make_user(test_db, username="vic", role="viewer"))
+    other_key = make_api_key(name="poller", scopes="metrics:write")
+    assert client.get("/v1/jobs").status_code == 401
+    assert client.get("/v1/jobs", headers=viewer).status_code == 200
+    assert client.get("/v1/jobs", headers={"X-API-Key": other_key}).status_code == 403
 
 
 # --- executor, driven directly ---
@@ -187,9 +198,16 @@ def test_backup_content_read_requires_scope(client, make_api_key, test_db):
         backup_id = db.query(ConfigBackup).first().id
         device_id = device.id
 
-    # Metadata list is open; content is scoped.
-    assert client.get(f"/v1/devices/{device_id}/backups").json()["total"] == 1
+    assert client.get(f"/v1/devices/{device_id}/backups").status_code == 401
     assert client.get(f"/v1/backups/{backup_id}").status_code == 401
+
+    # A viewer sees that backups exist; the secrets inside need an operator.
+    viewer = bearer(client, make_user(test_db, username="vic", role="viewer"))
+    operator = bearer(client, make_user(test_db, username="opal", role="operator"))
+    listed = client.get(f"/v1/devices/{device_id}/backups", headers=viewer)
+    assert listed.json()["total"] == 1
+    assert client.get(f"/v1/backups/{backup_id}", headers=viewer).status_code == 403
+    assert client.get(f"/v1/backups/{backup_id}", headers=operator).text == "secret config"
 
     key = make_api_key(name="auditor", scopes="backups:read")
     resp = client.get(f"/v1/backups/{backup_id}", headers={"X-API-Key": key})

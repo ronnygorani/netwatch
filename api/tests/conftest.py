@@ -11,6 +11,12 @@ from app.auth import generate_key, hash_key
 from app.database import Base, get_db
 from app.main import create_app
 from app.models.api_key import ApiKey
+from app.rate_limit import limiter
+
+
+@pytest.fixture(autouse=True)
+def fresh_rate_limits():
+    limiter.reset()
 
 
 @pytest.fixture
