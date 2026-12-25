@@ -42,6 +42,8 @@ def create_app() -> FastAPI:
             settings.environment,
             app.version,
         )
+        if settings.jwt_secret_is_temporary:
+            logger.warning("JWT_SECRET is not set: logins will not survive a restart")
         yield
         logger.info("NetWatch API shutting down gracefully")
 
@@ -64,7 +66,7 @@ def create_app() -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,
-        allow_methods=["GET", "POST", "PATCH", "DELETE"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
         allow_headers=["*"],
     )
 

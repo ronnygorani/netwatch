@@ -61,7 +61,9 @@ def test_device_inherits_global_then_site(client, test_db):
     set_vars(client, creds, "global", None, {"mtu": 1500, "vlans": [{"id": 10, "name": "MGMT"}]})
     set_vars(client, creds, "site", "HQ", {"vlans": [{"id": 20, "name": "HQ-USERS"}]})
 
-    resolved = client.get(f"/v1/devices/{device_id}/variables").json()["variables"]
+    resolved = client.get(
+        f"/v1/devices/{device_id}/variables", headers=bearer(client, creds)
+    ).json()["variables"]
     assert resolved["mtu"] == 1500  # inherited from global
     assert resolved["vlans"] == [{"id": 20, "name": "HQ-USERS"}]  # site overrides
 
@@ -88,7 +90,9 @@ def test_two_sites_get_different_config(client, test_db):
 
     out = {
         r["hostname"]: r["rendered"]
-        for r in client.post("/v1/templates/vlans/render", json=[hq, branch]).json()
+        for r in client.post(
+            "/v1/templates/vlans/render", json=[hq, branch], headers=bearer(client, creds)
+        ).json()
     }
     assert "vlan 10" in out["hq-sw"] and "vlan 99" not in out["hq-sw"]
     assert "vlan 99" in out["br-sw"]  # site-specific VLAN only where declared
@@ -108,7 +112,8 @@ def test_device_override_beats_site(client, test_db):
 
 def test_device_scope_requires_known_device(client, test_db):
     creds = _operator(test_db)
-    assert set_vars(client, creds, "device", "4242", {"x": 1}).status_code == 422
+    for ref in ("4242", "leaf1", "-1", "007", "99999999999999999999"):
+        assert set_vars(client, creds, "device", ref, {"x": 1}).status_code == 422, ref
 
 
 def test_global_scope_rejects_ref(client, test_db):
@@ -128,7 +133,9 @@ def test_template_can_use_device_facts(client, test_db):
         json={"name": "host", "body": "hostname {{ device.hostname }}\n"},
         headers=bearer(client, creds),
     )
-    out = client.post("/v1/templates/host/render", json=[device_id]).json()
+    out = client.post(
+        "/v1/templates/host/render", json=[device_id], headers=bearer(client, creds)
+    ).json()
     assert out[0]["rendered"].strip() == "hostname edge-1"
 
 
@@ -141,7 +148,7 @@ def test_missing_variable_is_an_error_not_a_blank(client, test_db):
         json={"name": "oops", "body": "mtu {{ mtuu }}\n"},
         headers=bearer(client, creds),
     )
-    resp = client.post("/v1/templates/oops/render", json=[device_id])
+    resp = client.post("/v1/templates/oops/render", json=[device_id], headers=bearer(client, creds))
     assert resp.status_code == 422
 
 

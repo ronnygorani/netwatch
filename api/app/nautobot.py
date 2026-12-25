@@ -13,6 +13,7 @@ from typing import get_args
 import httpx
 from sqlalchemy.orm import Session
 
+from app import audit
 from app.config import settings
 from app.models.device import Device
 from app.schemas.device import DeviceType
@@ -63,9 +64,9 @@ def map_nautobot_device(nb_device: dict) -> dict | None:
     }
 
 
-def sync_devices(db: Session, mapped: list[dict]) -> dict:
+def sync_devices(db: Session, mapped: list[dict], actor: str = "nautobot") -> dict:
     """Upsert the cache to mirror the SoT. Returns change counts."""
-    created = updated = deactivated = 0
+    created, updated, deactivated = [], [], []
     seen_ids = set()
 
     for fields in mapped:
@@ -76,30 +77,42 @@ def sync_devices(db: Session, mapped: list[dict]) -> dict:
             row = db.query(Device).filter(Device.ip_address == fields["ip_address"]).first()
         if row is None:
             db.add(Device(**fields))
-            created += 1
+            created.append(fields["hostname"])
             continue
         changed = False
         for key, value in fields.items():
             if getattr(row, key) != value:
                 setattr(row, key, value)
                 changed = True
-        updated += changed
+        if changed:
+            updated.append(row.hostname)
 
     # Gone from the SoT means gone from polling; history is preserved.
     for row in db.query(Device).filter(Device.nautobot_id.isnot(None)):
         if row.nautobot_id not in seen_ids and row.is_active:
             row.is_active = False
-            deactivated += 1
+            deactivated.append(row.hostname)
 
+    hostnames = {"created": created, "updated": updated, "deactivated": deactivated}
+    # The poller syncs every cycle; only a sync that changed something is an event.
+    if any(hostnames.values()):
+        audit.record(
+            db,
+            actor=actor,
+            actor_type="service",
+            action="sot.sync",
+            resource="devices",
+            detail=hostnames,
+        )
     db.commit()
-    return {"created": created, "updated": updated, "deactivated": deactivated}
+    return {outcome: len(names) for outcome, names in hostnames.items()}
 
 
-def full_sync(db: Session) -> dict:
+def full_sync(db: Session, actor: str) -> dict:
     """Fetch from the SoT, reconcile the cache, record the outcome."""
     nb_devices = fetch_nautobot_devices()
     mapped = [m for d in nb_devices if (m := map_nautobot_device(d))]
-    counts = sync_devices(db, mapped)
+    counts = sync_devices(db, mapped, actor)
     counts["skipped"] = len(nb_devices) - len(mapped)
     last_sync["last_sync_at"] = datetime.now(UTC).isoformat()
     last_sync["last_counts"] = counts

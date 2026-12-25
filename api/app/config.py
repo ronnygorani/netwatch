@@ -1,5 +1,11 @@
-from pydantic import Field, model_validator
+import secrets
+
+from pydantic import Field, PrivateAttr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# .env.example ships values starting with this, and the repo is public.
+PLACEHOLDER_PREFIX = "changeme"
+MIN_JWT_SECRET_LENGTH = 32
 
 
 class Settings(BaseSettings):
@@ -40,8 +46,13 @@ class Settings(BaseSettings):
     redis_url: str = "redis://redis:6379/2"
 
     # Human auth. Rotating jwt_secret invalidates every issued token.
-    jwt_secret: str = "changeme_jwt_secret"
+    jwt_secret: str = ""
     jwt_expire_minutes: int = 60
+    _jwt_secret_is_temporary: bool = PrivateAttr(default=False)
+
+    # Failed logins per minute from one address: against one username, and in total.
+    login_failures_per_user: int = Field(default=5, ge=1)
+    login_failures_per_address: int = Field(default=30, ge=1)
 
     # Config snapshot sweep; also the drift check, so this is detection latency.
     backup_interval_hours: int = 6
@@ -66,15 +77,32 @@ class Settings(BaseSettings):
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
 
+    @property
+    def jwt_secret_is_temporary(self) -> bool:
+        return self._jwt_secret_is_temporary
+
     @model_validator(mode="after")
-    def _refuse_default_password_outside_dev(self) -> "Settings":
-        """Refuse to start with the shipped default password outside dev/testing (FM-C2)."""
-        if self.environment not in ("development", "testing") and (
-            self.postgres_password == "changeme"
-        ):
+    def _refuse_published_secrets(self) -> "Settings":
+        """Outside dev/testing, refuse to start on a secret anyone can read on GitHub (FM-C2)."""
+        jwt_secret_unset = not self.jwt_secret or self.jwt_secret.startswith(PLACEHOLDER_PREFIX)
+        if self.environment in ("development", "testing"):
+            if jwt_secret_unset:
+                self.jwt_secret = secrets.token_hex(32)
+                self._jwt_secret_is_temporary = True
+            return self
+
+        problems = [
+            f"{name.upper()} is still a placeholder"
+            for name in ("postgres_password", "nautobot_token", "nautobot_webhook_secret")
+            if getattr(self, name).startswith(PLACEHOLDER_PREFIX)
+        ]
+        if jwt_secret_unset:
+            problems.append("JWT_SECRET is not set")
+        elif len(self.jwt_secret) < MIN_JWT_SECRET_LENGTH:
+            problems.append(f"JWT_SECRET is shorter than {MIN_JWT_SECRET_LENGTH} characters")
+        if problems:
             raise ValueError(
-                "POSTGRES_PASSWORD is still the default 'changeme' but "
-                f"ENVIRONMENT={self.environment!r} — refusing to start. Set a real password."
+                f"Refusing to start with ENVIRONMENT={self.environment!r}: {'; '.join(problems)}"
             )
         return self
 

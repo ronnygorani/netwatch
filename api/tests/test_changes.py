@@ -179,7 +179,8 @@ def test_execute_after_approval_queues_job(client, people, create_device, test_d
     resp = client.post(f"/v1/changes/{change_id}/execute", headers=bearer(client, people["author"]))
     assert resp.status_code == 202
     assert resp.json()["status"] == "executing"
-    assert client.get(f"/v1/jobs/{resp.json()['job_id']}").json()["type"] == "execute_change"
+    job = client.get(f"/v1/jobs/{resp.json()['job_id']}", headers=bearer(client, people["viewer"]))
+    assert job.json()["type"] == "execute_change"
 
 
 def test_audit_trail_requires_approver_role(client, people):
