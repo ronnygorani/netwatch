@@ -22,7 +22,11 @@ if [ "$running" -lt 3 ]; then
   # Clean redeploy: cEOS can Exit(255) on a stale --reconfigure under WSL2,
   # so tear down any partial state first, then deploy fresh.
   containerlab destroy -t lab/topology.clab.yml >/dev/null 2>&1 || true
-  containerlab deploy -t lab/topology.clab.yml >/dev/null 2>&1
+  if ! containerlab deploy -t lab/topology.clab.yml >/tmp/netwatch-lab.log 2>&1; then
+    tail -20 /tmp/netwatch-lab.log
+    echo "lab deploy failed (full log: /tmp/netwatch-lab.log)"
+    exit 1
+  fi
 fi
 echo "switches deployed"
 

@@ -31,6 +31,8 @@ whole platform can be run and demonstrated on one machine.
 - Collector heartbeat with staleness detection: a dead poller shows up red on the
   dashboard instead of leaving stale data that looks healthy
 - Pagination, per-key rate limiting, and automatic metric retention
+- Honest status: "no drift" is only shown as good news when every device was
+  actually checked, and a device that answers without readings is degraded, not up
 - Database schema managed entirely by Alembic migrations
 - Single-file dashboard with no build step
 - Lab topology defined as code with ContainerLab and Arista cEOS
@@ -100,6 +102,7 @@ A three-switch Arista cEOS lab topology for ContainerLab is included under
 | PUT    | `/v1/variables`             | Set variables for a scope      | operator       |
 | POST   | `/v1/templates/{name}/render` | Preview rendered config      | none           |
 | GET    | `/v1/drift`                 | Observed config changes        | none           |
+| GET    | `/v1/drift/status`          | Whether every device is checked| none           |
 | GET    | `/v1/drift/{id}/diff`       | Unified diff of a drift event  | viewer         |
 | POST   | `/v1/drift/{id}/acknowledge`| Explain unauthorized drift     | operator       |
 | GET    | `/v1/audit`                 | Audit trail                    | approver       |

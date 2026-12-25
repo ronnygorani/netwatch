@@ -20,6 +20,11 @@ class Device(Base):
     nautobot_id: Mapped[str | None] = mapped_column(
         String(36), nullable=True, unique=True, index=True
     )
+    # Last successful config read. Snapshots are stored only on change, so their
+    # age says nothing about whether anyone looked.
+    config_checked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

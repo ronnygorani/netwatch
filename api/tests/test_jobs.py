@@ -195,3 +195,18 @@ def test_backup_content_read_requires_scope(client, make_api_key, test_db):
     resp = client.get(f"/v1/backups/{backup_id}", headers={"X-API-Key": key})
     assert resp.status_code == 200
     assert resp.text == "secret config"
+
+
+def test_sweep_that_read_nothing_is_a_failure(client, test_db, monkeypatch):
+    def unreachable(device):
+        raise ConnectionError("no route to host")
+
+    monkeypatch.setattr(jobs_module, "SessionLocal", test_db.session_factory)
+    monkeypatch.setattr(jobs_module, "_get_running_config", unreachable)
+    job_id, device_id = _seed_job_and_device(test_db)
+    jobs_module.run_job(job_id)
+    with test_db.session_factory() as db:
+        job = db.get(Job, job_id)
+        assert job.status == "failed"
+        assert "no route" in job.result["errors"]["leaf1"]
+        assert db.get(Device, device_id).config_checked_at is None

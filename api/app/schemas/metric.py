@@ -5,7 +5,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 class MetricCreate(BaseModel):
     device_id: int
-    status: str = Field(..., pattern="^(up|down|unreachable)$")
+    # degraded: the device answers but none of its readings could be collected.
+    status: str = Field(..., pattern="^(up|degraded|down|unreachable)$")
     cpu_percent: float | None = Field(default=None, ge=0, le=100)
     memory_percent: float | None = Field(default=None, ge=0, le=100)
     uptime_seconds: int | None = Field(default=None, ge=0)

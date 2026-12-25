@@ -1,7 +1,7 @@
 """Parsers for CLI output collected over SSH. Pure stdlib — no netmiko import.
 
 Parsers return None on unrecognized output rather than raising; raw output is
-stored server-side for diagnosis. Scheduled for replacement by NAPALM (Phase 4).
+stored server-side for diagnosis. Used only by the SSH fallback; NAPALM is primary.
 """
 
 import re
@@ -77,3 +77,9 @@ def metrics_from_napalm(facts: dict, environment: dict) -> dict:
         "memory_percent": memory_pct,
         "uptime_seconds": int(uptime) if uptime is not None else None,
     }
+
+
+def reachable_status(metrics: dict) -> str:
+    """A device that answers but yields no readings is degraded, not up."""
+    readings = ("cpu_percent", "memory_percent", "uptime_seconds")
+    return "up" if any(metrics.get(r) is not None for r in readings) else "degraded"
