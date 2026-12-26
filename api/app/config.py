@@ -5,6 +5,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # .env.example ships values starting with this, and the repo is public.
 PLACEHOLDER_PREFIX = "changeme"
+# "demo" is demo/docker-compose.yml, whose passwords are public too.
+RELAXED_ENVIRONMENTS = ("development", "testing", "demo")
 MIN_JWT_SECRET_LENGTH = 32
 
 
@@ -85,7 +87,7 @@ class Settings(BaseSettings):
     def _refuse_published_secrets(self) -> "Settings":
         """Outside dev/testing, refuse to start on a secret anyone can read on GitHub (FM-C2)."""
         jwt_secret_unset = not self.jwt_secret or self.jwt_secret.startswith(PLACEHOLDER_PREFIX)
-        if self.environment in ("development", "testing"):
+        if self.environment in RELAXED_ENVIRONMENTS:
             if jwt_secret_unset:
                 self.jwt_secret = secrets.token_hex(32)
                 self._jwt_secret_is_temporary = True
@@ -114,7 +116,10 @@ class Settings(BaseSettings):
         )
 
     # Real env vars take priority over .env values.
-    model_config = SettingsConfigDict(env_file=".env", case_sensitive=False)
+    # Hidden input: a refusal to start would otherwise print every secret to the log.
+    model_config = SettingsConfigDict(
+        env_file=".env", case_sensitive=False, hide_input_in_errors=True
+    )
 
 
 settings = Settings()

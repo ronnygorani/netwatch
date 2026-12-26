@@ -183,6 +183,8 @@ def run_poll_cycle() -> None:
             resp = client.post("/v1/sot/sync")
             if resp.status_code == 200:
                 logger.info("SoT sync: %s", resp.json())
+            elif resp.status_code == 503:
+                logger.info("SoT sync skipped: Nautobot is not in use")
             else:
                 logger.warning("SoT sync skipped: %s %s", resp.status_code, resp.text[:120])
         except Exception as exc:

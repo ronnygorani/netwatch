@@ -1,35 +1,44 @@
 """Mint a new API key. The raw key is printed once and never stored.
 
 Usage:
-    python -m app.create_api_key <name> "<scope1 scope2 ...>"
-    docker compose exec api python -m app.create_api_key poller "metrics:write"
+    docker compose exec api python -m app.create_api_key <name> "<scope1 scope2 ...>"
 """
 
 import sys
 
-from app.auth import generate_key, hash_key
+from app import audit
+from app.auth import SCOPES, generate_key, hash_key
 from app.database import SessionLocal
 from app.models.api_key import ApiKey
 
 
-def create_key(name: str, scopes: str) -> str:
-    raw_key = generate_key()
-    with SessionLocal() as db:
-        db.add(ApiKey(name=name, key_hash=hash_key(raw_key), scopes=scopes))
-        db.commit()
-    return raw_key
-
-
 def main() -> None:
     if len(sys.argv) != 3:
-        print('Usage: python -m app.create_api_key <name> "<scope1 scope2 ...>"')
-        raise SystemExit(1)
+        raise SystemExit(
+            f'Usage: python -m app.create_api_key <name> "<scope1 scope2 ...>"\n'
+            f"Scopes: {', '.join(sorted(SCOPES))}"
+        )
+    name, scopes = sys.argv[1], sys.argv[2].split()
+    if not scopes or set(scopes) - SCOPES:
+        raise SystemExit(f"Scopes must be from: {', '.join(sorted(SCOPES))}")
 
-    name, scopes = sys.argv[1], sys.argv[2]
-    raw_key = create_key(name, scopes)
-    print(f"API key created for '{name}' with scopes: {scopes}")
+    raw_key = generate_key()
+    with SessionLocal() as db:
+        if db.query(ApiKey).filter(ApiKey.name == name).first():
+            raise SystemExit(f"A key named '{name}' already exists; choose another name")
+        db.add(ApiKey(name=name, key_hash=hash_key(raw_key), scopes=" ".join(scopes)))
+        audit.record(
+            db,
+            actor="command-line",
+            actor_type="service",
+            action="api_key.create",
+            resource=f"api_keys/{name}",
+            detail={"scopes": scopes},
+        )
+        db.commit()
+    print(f"API key created for '{name}' with scopes: {' '.join(scopes)}")
     print(f"\n  {raw_key}\n")
-    print("Shown once only — store it in the consumer's environment.")
+    print("Shown once only. Store it where the service that uses it can read it.")
 
 
 if __name__ == "__main__":

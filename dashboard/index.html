@@ -287,7 +287,7 @@
         const resp = await fetch(`${API_BASE}/v1/sot/status`);
         const s = await resp.json();
         if (!s.configured) {
-          setValue('stat-sot', 'not configured', 'unknown');
+          setValue('stat-sot', 'not in use', '');
           return;
         }
         if (!s.last_sync_at) {
