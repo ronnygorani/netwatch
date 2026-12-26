@@ -8,3 +8,5 @@ Dockerfile text eol=lf
 *.yml text eol=lf
 *.yaml text eol=lf
 *.cfg text eol=lf
+# setup.sh turns this into .env, which containers read.
+.env.example text eol=lf

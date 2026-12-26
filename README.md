@@ -37,13 +37,14 @@ whole platform can be run and demonstrated on one machine.
   actually checked, and a device that answers without readings is degraded, not up
 - Database schema managed entirely by Alembic migrations
 - Single-file dashboard with no build step
+- One-command demo with simulated switches, run end to end in CI
 - Lab topology defined as code with ContainerLab and Arista cEOS
 
 ## Architecture
 
 Docker Compose runs the FastAPI control plane, a PostgreSQL database, the SSH
 poller, a background worker for long-running jobs, Redis as the job broker, and
-Nautobot with its own database as the source of truth. Every component
+optionally Nautobot with its own database as the source of truth. Every component
 communicates exclusively through the API; nothing else touches the application
 database. Configuration enters only through environment variables, so the same
 images run in development, CI, and production.
@@ -54,27 +55,65 @@ Python 3.12, FastAPI, SQLAlchemy 2 + Alembic, PostgreSQL 16, Redis + RQ,
 NAPALM and Netmiko, Nautobot, Jinja2, JWT + PBKDF2, Docker Compose,
 ContainerLab with Arista cEOS, GitHub Actions.
 
-## Quick start
+## Try it in one command
 
-Requires Docker with the compose plugin.
+Needs only Docker with the compose plugin. No switches, vendor images or
+configuration:
 
 ```bash
 git clone https://github.com/ronnygorani/netwatch.git
 cd netwatch
-cp .env.example .env        # set a real POSTGRES_PASSWORD
-
-docker compose up -d --build
-
-# Mint a key for the poller, paste it into .env as NETWATCH_API_KEY, then:
-docker compose exec api python -m app.create_api_key poller "metrics:write"
-docker compose up -d poller
+docker compose -f demo/docker-compose.yml up --build -d
 ```
 
-The API is now at `http://localhost:8000` (interactive docs at `/docs`). Open
-`dashboard/index.html` in a browser for the live dashboard.
+This starts NetWatch with four simulated Arista switches at two sites. They speak
+the same management protocol as real ones, so NetWatch runs exactly as it would in
+production. The demo already has a past: one approved change, one change waiting for
+approval, and one edit somebody made by hand.
 
-A three-switch Arista cEOS lab topology for ContainerLab is included under
-`lab/` for local development against real network operating systems.
+1. Open `dashboard/index.html` in a browser. The hand edit shows as unexplained drift.
+2. Open <http://localhost:8000/docs>, click **Authorize**, and log in as `approver`
+   with password `demo-approver`. The other logins are `viewer`, `operator` and
+   `admin`, with passwords in the same style.
+3. `GET /v1/drift/{event_id}/diff` with id 2 shows what was changed by hand.
+4. `GET /v1/changes/2` shows the waiting change and each switch's own diff. Approve it,
+   then log in as `operator` and execute it.
+
+Try to break it. Log in as `operator` and propose a change that cuts a switch off:
+
+```json
+{"title": "Oops", "device_ids": [1], "config_snippet": "interface Management0\n   shutdown"}
+```
+
+Approve it as `approver` and execute it. The switch goes silent, gets no
+confirmation, and undoes the change by itself about two minutes later.
+
+To remove the demo: `docker compose -f demo/docker-compose.yml down`.
+
+## Install
+
+```bash
+./setup.sh
+```
+
+This writes `.env` with random secrets, starts NetWatch, gives the poller its key and
+asks you to create the first admin. On Windows, run it inside WSL. It is safe to run
+again. It also offers to run Nautobot as the source of truth, which needs about 2 GB
+more memory.
+
+Without Nautobot, add devices through the API with a key of your own:
+
+```bash
+docker compose exec api python -m app.create_api_key my-laptop "devices:write jobs:run"
+
+curl -X POST http://localhost:8000/v1/devices \
+  -H "X-API-Key: <the key it printed>" -H "Content-Type: application/json" \
+  -d '{"hostname": "sw1", "ip_address": "10.0.0.1", "site": "HQ", "device_type": "arista_eos"}'
+```
+
+The compose file is meant for a trusted network: it has no TLS, and the API reloads on
+code changes. A three-switch Arista cEOS topology for ContainerLab is included under
+`lab/` for development against real network operating systems.
 
 ## API overview
 
@@ -119,7 +158,7 @@ schemas are in the interactive docs at `/docs`.
 ## Development
 
 ```bash
-ruff check api/ poller/ && ruff format api/ poller/ --check   # lint
+ruff check api/ poller/ demo/ && ruff format api/ poller/ demo/ --check   # lint
 cd api && pytest tests/ -q                                    # API tests (SQLite)
 cd poller && pytest tests/ -q                                 # parser and runner tests
 ```

@@ -80,6 +80,12 @@ def test_production_refuses_placeholder_secrets(field):
         make_settings(environment="production", jwt_secret=STRONG, **values)
 
 
+def test_refusal_does_not_print_the_secrets():
+    with pytest.raises(ValidationError) as error:
+        make_settings(environment="production", netmiko_password="switch-pw", jwt_secret="short")
+    assert "switch-pw" not in str(error.value)
+
+
 def test_production_starts_with_real_secrets():
     config = make_settings(environment="production", postgres_password="real", jwt_secret=STRONG)
     assert config.jwt_secret == STRONG

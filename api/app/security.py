@@ -14,7 +14,7 @@ from fastapi import Depends, HTTPException, Security, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 
-from app.auth import api_key_header, authenticate_key
+from app.auth import SCOPES, api_key_header, authenticate_key
 from app.config import settings
 from app.database import get_db
 from app.models.api_key import ApiKey
@@ -105,6 +105,7 @@ def require_role(minimum: str):
 
 def require_role_or_scope(role: str, scope: str):
     """For reads that both people and services need."""
+    assert scope in SCOPES
 
     def _check(
         token: str | None = Depends(oauth2_scheme),

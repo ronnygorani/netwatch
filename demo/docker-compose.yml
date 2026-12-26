@@ -1,0 +1,136 @@
+# NetWatch with four simulated switches. Needs no .env and no vendor images:
+#   docker compose -f demo/docker-compose.yml up --build -d
+#
+# The passwords here are public, so everything listens on this machine only.
+# Nothing is stored: "down" erases it all.
+name: netwatch-demo
+
+x-app-env: &app-env
+  ENVIRONMENT: demo
+  POSTGRES_USER: netwatch
+  POSTGRES_PASSWORD: demo
+  POSTGRES_DB: netwatch
+  POSTGRES_HOST: db
+  REDIS_URL: redis://redis:6379/2
+  NETMIKO_USERNAME: demo
+  NETMIKO_PASSWORD: demo
+
+x-switch: &switch
+  build: ./switch
+  restart: unless-stopped
+  volumes:
+    - ./configs:/configs:ro
+
+services:
+
+  hq-core1:
+    <<: *switch
+    command: ["serve", "/configs/hq-core1.cfg"]
+    networks: {demo: {ipv4_address: 10.254.77.11}}
+
+  hq-access1:
+    <<: *switch
+    command: ["serve", "/configs/hq-access1.cfg"]
+    networks: {demo: {ipv4_address: 10.254.77.12}}
+
+  branch-core1:
+    <<: *switch
+    command: ["serve", "/configs/branch-core1.cfg"]
+    networks: {demo: {ipv4_address: 10.254.77.13}}
+
+  branch-access1:
+    <<: *switch
+    command: ["serve", "/configs/branch-access1.cfg"]
+    networks: {demo: {ipv4_address: 10.254.77.14}}
+
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: netwatch
+      POSTGRES_PASSWORD: demo
+      POSTGRES_DB: netwatch
+    tmpfs: /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U netwatch -d netwatch"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    networks: [demo]
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    networks: [demo]
+
+  api:
+    build: ../api
+    command: >
+      sh -c "alembic upgrade head && python /demo/accounts.py &&
+             uvicorn app.main:app --host 0.0.0.0 --port 8000"
+    environment:
+      <<: *app-env
+      PYTHONPATH: /app
+    volumes:
+      - ./accounts.py:/demo/accounts.py:ro
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c",
+        "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+    depends_on:
+      db: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    networks: [demo]
+
+  worker:
+    build: ../api
+    command: rq worker --url redis://redis:6379/2 netwatch
+    environment: *app-env
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.worker_health"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+    depends_on:
+      api: {condition: service_healthy}
+    networks: [demo]
+
+  # Tells the story through the API, then exits.
+  story:
+    build: ../api
+    command: python /demo/story.py
+    environment:
+      API_BASE_URL: http://api:8000
+    volumes:
+      - ./story.py:/demo/story.py:ro
+    healthcheck: {disable: true}
+    depends_on:
+      worker: {condition: service_healthy}
+    networks: [demo]
+
+  poller:
+    build: ../poller
+    environment:
+      API_BASE_URL: http://api:8000
+      POLL_INTERVAL_SECONDS: 15
+      NETMIKO_USERNAME: demo
+      NETMIKO_PASSWORD: demo
+      NETWATCH_API_KEY: nwk_demo_poller
+    depends_on:
+      story: {condition: service_completed_successfully}
+    networks: [demo]
+
+networks:
+  demo:
+    ipam:
+      config:
+        - subnet: 10.254.77.0/24
+          # Keeps automatic addresses away from the switches' fixed ones.
+          ip_range: 10.254.77.128/25

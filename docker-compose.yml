@@ -95,7 +95,7 @@ services:
       API_BASE_URL: http://api:8000
       POLL_INTERVAL_SECONDS: ${POLL_INTERVAL_SECONDS:-60}
       POLLER_MAX_WORKERS: ${POLLER_MAX_WORKERS:-10}
-      # Mint with: docker compose exec api python -m app.create_api_key poller "metrics:write"
+      # setup.sh mints this. By hand: python -m app.create_api_key poller "metrics:write sot:sync"
       NETWATCH_API_KEY: ${NETWATCH_API_KEY:-}
     depends_on:
       api:
@@ -103,8 +103,10 @@ services:
     networks:
       - netwatch-net
 
-  # Source of truth (Phase 5): Nautobot with its own database and Redis.
+  # Optional source of truth: Nautobot with its own database. Runs when .env has
+  # COMPOSE_PROFILES=nautobot.
   nautobot-db:
+    profiles: [nautobot]
     image: postgres:16-alpine
     container_name: netwatch-nautobot-db
     restart: unless-stopped
@@ -136,6 +138,7 @@ services:
       - netwatch-net
 
   nautobot:
+    profiles: [nautobot]
     image: networktocode/nautobot:2.4-py3.12
     container_name: netwatch-nautobot
     restart: unless-stopped
@@ -164,6 +167,7 @@ services:
 
   # Dispatches Nautobot background work, including webhook deliveries.
   nautobot-worker:
+    profiles: [nautobot]
     image: networktocode/nautobot:2.4-py3.12
     container_name: netwatch-nautobot-worker
     restart: unless-stopped

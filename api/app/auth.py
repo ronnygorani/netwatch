@@ -20,6 +20,7 @@ from app.rate_limit import limiter
 api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
 
 KEY_PREFIX = "nwk_"
+SCOPES = {"backups:read", "devices:write", "jobs:run", "metrics:write", "sot:sync"}
 
 
 def hash_key(raw_key: str) -> str:
@@ -65,6 +66,7 @@ def authenticate_key(raw_key: str | None, scope: str, db: Session) -> ApiKey:
 
 def require_scope(scope: str):
     """Dependency factory: `Depends(require_scope("devices:write"))`."""
+    assert scope in SCOPES
 
     def _check(
         raw_key: str | None = Security(api_key_header),
